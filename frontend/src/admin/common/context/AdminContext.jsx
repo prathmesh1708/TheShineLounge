@@ -417,6 +417,8 @@ export const AdminProvider = ({ children }) => {
         statusLabel: record.statusLabel,
         isQueued: record.isQueued,
         isStacked: record.isStacked,
+        // Same customer + service + vehicle: the passes that renew one another.
+        chainKey: record.chainKey,
         amount: Number(record.amount !== undefined && record.amount !== null ? record.amount : (record.price || 2499)),
         price: Number(record.price !== undefined && record.price !== null ? record.price : (record.amount || 2499))
       };
@@ -449,7 +451,21 @@ export const AdminProvider = ({ children }) => {
       return;
     }
     if (inFlightRequestsRef.current.bookings) {
-      return inFlightRequestsRef.current.bookings;
+      if (!force) return inFlightRequestsRef.current.bookings;
+      // A forced refresh comes after a write. The request already running may
+      // have started before that write landed, and its result would replace
+      // the list without the new row (a just-recorded renewal vanished this
+      // way). Run one more fetch once it settles; later forced calls share it.
+      if (!inFlightRequestsRef.current.bookingsRefetch) {
+        const current = inFlightRequestsRef.current.bookings;
+        inFlightRequestsRef.current.bookingsRefetch = current
+          .catch(() => {})
+          .then(() => {
+            delete inFlightRequestsRef.current.bookingsRefetch;
+            return fetchBookingsList(true);
+          });
+      }
+      return inFlightRequestsRef.current.bookingsRefetch;
     }
 
     const fetchPromise = (async () => {
@@ -1501,10 +1517,23 @@ export const AdminProvider = ({ children }) => {
   const renewMembership = async (idOrPass, payment = {}) => {
     const memId = typeof idOrPass === 'object' ? (idOrPass.id || idOrPass.bookingId || idOrPass._id) : idOrPass;
     const cleanId = String(memId || '').trim();
-    const target = memberships.find(m => m.id === cleanId || m.bookingId === cleanId || m._id === cleanId) ||
+    const picked = memberships.find(m => m.id === cleanId || m.bookingId === cleanId || m._id === cleanId) ||
                    (typeof idOrPass === 'object' ? idOrPass : null);
 
-    if (!target) return null;
+    if (!picked) return null;
+
+    // Renew from the newest pass of this customer/service/vehicle. Renewing an
+    // older row again (it still looked expired) used to sell the same period
+    // twice instead of continuing after the pass already bought.
+    const target = picked.chainKey
+      ? memberships
+          .filter(m => m.chainKey === picked.chainKey)
+          .reduce((latest, m) => {
+            const end = parseFlexibleDate(m.expiryDate);
+            const latestEnd = parseFlexibleDate(latest.expiryDate);
+            return end && (!latestEnd || end > latestEnd) ? m : latest;
+          }, picked)
+      : picked;
 
     const amount = Number(payment.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -1540,24 +1569,38 @@ export const AdminProvider = ({ children }) => {
       membershipStartDate: startISO,
       membershipExpiryDate: expiryISO,
       notes: `Renewal of ${target.bookingId || cleanId}`
-    });
+    }, { requireSaved: true });
 
-    // Keep the standalone memberships collection's period and payment mode in step.
-    try {
-      await apiClient.put(`/memberships/${cleanId}`, {
-        isRenewal: true,
-        startDate: startISO,
-        expiryDate: expiryISO,
-        status: start > now ? 'Queued' : 'Active',
-        paymentMode: payment.paymentMode || 'Cash',
-        washesUsed: 0,
-        customerName: target.customerName,
-        phone: target.phone,
-        customerEmail: target.email || target.customerEmail,
-        vehicleNo: target.vehicleNo
-      });
-    } catch (e) {
-      console.warn('Membership backend renewal notice:', e.message);
+    // Not saved on the server: addOfflineSale has already shown the error.
+    if (!sale) return null;
+
+    // No separate PUT /memberships here. Saving the sale already creates its
+    // own pass (MEM-<sale id>) with this period and updates the customer's
+    // membership. The old PUT rewrote the ORIGINAL pass with the new period,
+    // and for an early renewal it sent status 'Queued', which the pass model
+    // rejects, so it failed silently.
+    //
+    // A renewal that starts today still goes through the renewal's OWN pass so
+    // the customer profile is matched on the last 10 phone digits too. A future
+    // (queued) period is not pushed there: the customer's membership would get
+    // a future start and their current, still-valid pass would be refused.
+    const saleId = sale.bookingId || sale.id;
+    if (saleId && start <= now) {
+      try {
+        await apiClient.put(`/memberships/MEM-${String(saleId).replace(/^MEM-/, '')}`, {
+          isRenewal: true,
+          startDate: startISO,
+          expiryDate: expiryISO,
+          status: 'Active',
+          paymentMode: payment.paymentMode || 'Cash',
+          customerName: target.customerName,
+          phone: target.phone,
+          customerEmail: target.email || target.customerEmail,
+          vehicleNo: target.vehicleNo
+        });
+      } catch (e) {
+        console.warn('Membership backend renewal notice:', e.message);
+      }
     }
 
     window.dispatchEvent(new CustomEvent('tsl_admin_memberships_updated', { detail: { id: cleanId } }));
@@ -1775,7 +1818,11 @@ export const AdminProvider = ({ children }) => {
   };
 
   // 5b. Offline Sales (manual counter POS)
-  const addOfflineSale = async (formData) => {
+  // `requireSaved`: the caller needs the sale to really exist (a renewal). If
+  // the server does not save it, nothing is added locally, an error is shown
+  // and null comes back, instead of a browser-only row that the next refresh
+  // silently removes.
+  const addOfflineSale = async (formData, { requireSaved = false } = {}) => {
     // Next id is the HIGHEST existing sequence + 1, never the row count. Counting
     // reuses the id of any deleted sale, and the server write is an upsert, so a
     // reused id silently overwrote a real sale. The server re-checks and reassigns
@@ -1877,6 +1924,15 @@ export const AdminProvider = ({ children }) => {
       fetchVehiclesList();
     } catch (err) {
       console.error('Offline sale MongoDB save error:', err.response?.data || err.message);
+      if (requireSaved) {
+        showToast(`Sale was NOT saved: ${err.response?.data?.message || err.message}`, 'error');
+        return null;
+      }
+    }
+
+    if (requireSaved && !savedRecord) {
+      showToast('Sale was NOT saved: the server did not confirm it', 'error');
+      return null;
     }
 
     const finalRecord = savedRecord || {

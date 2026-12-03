@@ -86,6 +86,24 @@ export default function ManageMembershipsPage() {
 
   const [selectedMember, setSelectedMember] = useState(null);
 
+  // A pass is "renewed" once the same customer/service/vehicle holds a pass
+  // ending later. Without this the old row kept saying Expired with a Renew
+  // button, so staff renewed it again.
+  const renewedIds = React.useMemo(() => {
+    const latestEnd = new Map();
+    for (const m of memberships || []) {
+      const end = parseFlexibleDate(m.expiryDate);
+      if (!m.chainKey || !end) continue;
+      if (!latestEnd.has(m.chainKey) || end > latestEnd.get(m.chainKey)) latestEnd.set(m.chainKey, end);
+    }
+    const ids = new Set();
+    for (const m of memberships || []) {
+      const end = parseFlexibleDate(m.expiryDate);
+      if (m.chainKey && end && end < latestEnd.get(m.chainKey)) ids.add(m.id);
+    }
+    return ids;
+  }, [memberships]);
+
   // Renewal = a new paid sale, so it needs the amount actually received.
   const todayIso = () => {
     const d = new Date();
@@ -356,13 +374,18 @@ export default function ManageMembershipsPage() {
       header: 'Status',
       accessorKey: 'status',
       cell: (row) => (
-        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-          row.status === 'Active' ? 'bg-emerald-100 text-emerald-700' :
-          row.status === 'Expiring Soon' ? 'bg-amber-100 text-amber-700' :
-          row.status === 'Queued' ? 'bg-blue-100 text-blue-700' : 'bg-rose-100 text-rose-700'
-        }`}>
-          {row.status === 'Queued' ? 'Queued / Upgraded' : row.status}
-        </span>
+        <div>
+          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
+            row.status === 'Active' ? 'bg-emerald-100 text-emerald-700' :
+            row.status === 'Expiring Soon' ? 'bg-amber-100 text-amber-700' :
+            row.status === 'Queued' ? 'bg-blue-100 text-blue-700' : 'bg-rose-100 text-rose-700'
+          }`}>
+            {row.status === 'Queued' ? 'Queued / Upgraded' : row.status}
+          </span>
+          {renewedIds.has(row.id) && (
+            <span className="block mt-1 text-[10px] font-bold text-emerald-700">Renewed</span>
+          )}
+        </div>
       )
     },
     {
@@ -397,7 +420,7 @@ export default function ManageMembershipsPage() {
           >
             <Trash2 className="w-4 h-4" />
           </button>
-          {(row.status === 'Expired' || row.status === 'Expiring Soon') && (
+          {(row.status === 'Expired' || row.status === 'Expiring Soon') && !renewedIds.has(row.id) && (
             <button
               onClick={() => openRenew(row)}
               className="p-1 text-emerald-600 hover:bg-emerald-50 rounded-lg"

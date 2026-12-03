@@ -227,19 +227,22 @@ export function buildMembershipSchedule(bookings, options = {}) {
       if (normId) {
         if (seenNormIds.has(normId)) return false;
         seenNormIds.add(normId);
+        // A sale with its own id is its own pass. Renewals share customer,
+        // vehicle and plan with the sale they renew, so matching on those hid
+        // real, paid renewals (or the original they renewed).
+        return true;
       }
 
-      // Deduplicate twin passes with the same customer, vehicle, plan, and purchase date
+      // Only id-less records (local drafts) are matched by content, on the full
+      // calendar day. `date` is "December 15, 2026": cutting it to 10 chars
+      // ("December 1") merged sales days or even years apart.
       const chainKey = membershipChainKey(booking);
       const pkg = String(readPackageName(booking) || '').toLowerCase().trim();
-      const dateStr = String(booking.date || booking.purchasedAt || booking.createdAt || '').slice(0, 10);
-      const fingerprint = `${chainKey}|${pkg}|${dateStr}`;
-      if (fingerprint && seenFingerprints.has(fingerprint)) {
-        return false;
-      }
-      if (chainKey && dateStr) {
-        seenFingerprints.add(fingerprint);
-      }
+      const day = toISODateString(booking.saleDate || booking.date || booking.purchasedAt || booking.createdAt);
+      if (!chainKey || !day) return true;
+      const fingerprint = `${chainKey}|${pkg}|${day}`;
+      if (seenFingerprints.has(fingerprint)) return false;
+      seenFingerprints.add(fingerprint);
       return true;
     });
 

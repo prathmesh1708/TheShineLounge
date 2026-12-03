@@ -244,6 +244,9 @@ const createBooking = async (req, res) => {
       membershipName: req.body.membershipName || '',
       membershipValidity: req.body.membershipValidity || '',
       membershipExpiry: req.body.membershipExpiry || '',
+      // A renewal's period starts when the running pass ends, not on the sale
+      // date. Without this the start sent by the client was silently dropped.
+      membershipStartDate: req.body.saleType === 'membership' ? String(req.body.membershipStartDate || '') : '',
       includeGst: Boolean(req.body.includeGst),
       gstRate: Number(req.body.gstRate || 0),
       subtotal: Number(req.body.subtotal || price),
