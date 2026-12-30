@@ -84,6 +84,53 @@ export default function ManageMembershipsPage() {
     return '';
   };
 
+  // Plate -> vehicle details from the registry, so a pass shows (and matches on)
+  // the car it was actually sold for rather than the generic 'Car' placeholder.
+  const vehicleByPlate = React.useMemo(() => {
+    const map = new Map();
+    // Sale-embedded vehicles first; the registry overwrites them where it knows better.
+    for (const b of allBookings || []) {
+      for (const v of b.vehicles || []) {
+        const key = plateKey(v?.plateNumber);
+        if (key && !map.has(key)) {
+          map.set(key, { brand: v.brand || '', model: v.model || '', category: v.category || '' });
+        }
+      }
+    }
+    for (const v of registryVehicles || []) {
+      const key = plateKey(v?.plateNumber);
+      if (!key) continue;
+      map.set(key, { brand: v.brand || '', model: v.model || '', category: v.category || '' });
+    }
+    return map;
+  }, [registryVehicles, allBookings]);
+
+  // 'Car' is the fallback the derivation writes when a sale carried no vehicle
+  // type. Treating it as a real model would make a search for "car" match
+  // everything, so it is dropped here.
+  const realModel = (value) => {
+    const text = String(value || '').trim();
+    return text.toLowerCase() === 'car' ? '' : text;
+  };
+
+  const enrichedMemberships = React.useMemo(() => {
+    return (memberships || []).map(member => {
+      const plates = [
+        member?.vehicleNo,
+        ...(Array.isArray(member?.boundVehicles) ? member.boundVehicles : [])
+      ].filter(Boolean);
+      const details = plates.map(p => vehicleByPlate.get(plateKey(p))).find(Boolean) || {};
+      const vehicleBrand = details.brand || '';
+      const vehicleModel = realModel(details.model) || realModel(member?.vehicleModel) || '';
+      // One flat string so the table's search covers plate, brand and model at once.
+      const vehicleSearch = [...plates, vehicleBrand, vehicleModel, details.category]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return { ...member, vehicleBrand, vehicleModel, vehicleSearch };
+    });
+  }, [memberships, vehicleByPlate]);
+
   const [selectedMember, setSelectedMember] = useState(null);
 
   // A pass is "renewed" once the same customer/service/vehicle holds a pass
@@ -500,7 +547,7 @@ export default function ManageMembershipsPage() {
 
       {/* Main Table */}
       {(() => {
-        const sortedMemberships = [...(memberships || [])].sort((a, b) => {
+        const sortedMemberships = [...(enrichedMemberships || [])].sort((a, b) => {
           const getSortTime = (item) => {
             if (!item) return 0;
             const raw = item.startDate || item.startDateLabel || item.purchasedAt || item.date || item.createdAt;
@@ -514,8 +561,8 @@ export default function ManageMembershipsPage() {
           <DataTable
             columns={columns}
             data={sortedMemberships}
-            searchPlaceholder="Search memberships by customer, vehicle, or ID..."
-            searchKeys={['customerName', 'vehicleNo', 'id', 'passId', 'planName', 'phone']}
+            searchPlaceholder="Search by customer, car name, plate, plan or ID..."
+            searchKeys={['customerName', 'vehicleNo', 'vehicleModel', 'vehicleBrand', 'vehicleSearch', 'boundVehicles', 'id', 'passId', 'planName', 'phone']}
             filterKey="status"
             filterOptions={['All', 'Active', 'Queued', 'Expiring Soon', 'Expired']}
           />

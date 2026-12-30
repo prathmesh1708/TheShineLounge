@@ -37,7 +37,16 @@ export default function DataTable({
     if (Array.isArray(searchKeys) && searchKeys.length > 0) {
       return searchKeys.some(key => {
         const val = item[key];
-        if (val === undefined || val === null || typeof val === 'object') return false;
+        if (val === undefined || val === null) return false;
+        // Arrays (e.g. a pass's bound plates) are searched across every entry,
+        // so a match on the second vehicle counts just like the first.
+        if (Array.isArray(val)) {
+          return val.some(entry =>
+            entry !== undefined && entry !== null && typeof entry !== 'object' &&
+            String(entry).toLowerCase().includes(term)
+          );
+        }
+        if (typeof val === 'object') return false;
         return String(val).toLowerCase().includes(term);
       });
     }
